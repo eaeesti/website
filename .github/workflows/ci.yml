@@ -12,9 +12,10 @@ permissions:
   contents: read
 
 # A new push to the same pull request cancels the run for the older commit.
-# Pushes to main each run to the end.
+# Each push to main runs on its own, to the end: the image workflows publish a
+# commit only once its CI has passed, and a queue would cancel waiting runs.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

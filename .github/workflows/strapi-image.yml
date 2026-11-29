@@ -1,10 +1,13 @@
-# Checks the repo, then builds Strapi's image (deploy/strapi.Dockerfile) and
-# publishes it as ghcr.io/<owner>/website-strapi, tagged with the commit and
-# as "main", on every push to main that changes it. The image holds no
-# secrets or settings; they come from the server.
-# The server notices the new "main" image and deploys it; nothing here
-# connects to the server, so the repository holds no deploy secrets.
+# Builds Strapi's image (deploy/strapi.Dockerfile) on every push to main that
+# changes it, and publishes it as ghcr.io/<owner>/website-strapi tagged with
+# the commit. Once CI (ci.yml: lint, formatting, types, unit and end-to-end
+# tests) has passed for the same commit, the image is also tagged "main",
+# which the server deploys; if CI fails, "main" stays on the last image that
+# passed. The image holds no secrets or settings; they come from the server,
+# and nothing here connects to it, so the repository holds no deploy secrets.
 # Never on pull requests, whose workflows run code from outside.
+# Run it by hand ("Run workflow") to publish main's head after CI passes for a
+# fix outside these paths, such as a test that was wrong.
 # Actions are pinned to commit shas; the comment says which release.
 name: Strapi image
 
@@ -21,6 +24,8 @@ on:
       - ".github/workflows/strapi-image.yml"
   workflow_dispatch:
 
+# One at a time and in order, so an older commit never replaces a newer one
+# as "main".
 concurrency:
   group: strapi-image
   cancel-in-progress: false
@@ -29,31 +34,17 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24
-
-      # pnpm at the version package.json's packageManager pins
-      - run: corepack enable && corepack install
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm format:check
-      - run: pnpm type-check
-      - run: pnpm test
-
   image:
-    needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The build, then up to half an hour's wait for CI.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
+      # To read CI's result for this commit.
+      actions: read
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/website-strapi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -71,10 +62,16 @@ jobs:
           file: deploy/strapi.Dockerfile
           platforms: linux/amd64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/website-strapi:${{ github.sha }}
-            ghcr.io/${{ github.repository_owner }}/website-strapi:main
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
           # Which commit an image is, for whoever runs it.
           labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=strapi
           cache-to: type=gha,scope=strapi,mode=max
+
+      - name: Wait for CI to pass for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/wait-for-ci.sh
+
+      - name: Tag it "main", which the server deploys
+        run: docker buildx imagetools create --tag "${IMAGE}:main" "${IMAGE}:${GITHUB_SHA}"
